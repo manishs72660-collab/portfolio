@@ -7,10 +7,13 @@ const app = require('./app');
 
 async function startServer() {
   await connectDB();
-  await initializeRag();
 
   app.listen(env.port, () => {
     console.log(`Server listening on port ${env.port}`);
+  });
+
+  initializeRag().catch((error) => {
+    console.error('RAG initialization failed; portfolio Q&A will remain unavailable:', error);
   });
 }
 

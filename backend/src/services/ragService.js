@@ -16,9 +16,22 @@ const embeddingDimensions = 768;
 let vectorStore;
 let chatModel;
 let textSplitter;
+let embeddings;
+let ragReady = false;
 let staticProfileKnowledge = '';
 let staticProfileName = '';
 let lastScheduledBlogSyncAt = new Date(0);
+
+async function withServiceContext(service, operation, action) {
+  try {
+    return await action();
+  } catch (error) {
+    const cause = error instanceof Error ? error : new Error(String(error));
+    const contextualError = new Error(`${service} ${operation} failed: ${cause.message}`);
+    contextualError.cause = cause;
+    throw contextualError;
+  }
+}
 
 function cleanText(value) {
   return String(value)
@@ -98,38 +111,49 @@ function sourceFilter(sourceId) {
 async function sourceHasVersion(sourceId, contentHash) {
   let offset;
   do {
-    const page = await vectorStore.client.scroll(env.rag.qdrantCollection, {
-      filter: sourceFilter(sourceId),
-      limit: 100,
-      offset,
-      with_payload: ['metadata'],
-    });
+    const page = await withServiceContext('Qdrant', 'source lookup', () => (
+      vectorStore.client.scroll(env.rag.qdrantCollection, {
+        filter: sourceFilter(sourceId),
+        limit: 100,
+        offset,
+        with_payload: ['metadata'],
+      })
+    ));
     if (page.points.some(({ payload }) => payload?.metadata?.contentHash === contentHash)) return true;
     offset = page.next_page_offset;
   } while (offset !== null && offset !== undefined);
   return false;
 }
 
-async function removeRagSource(sourceId) {
+async function deleteRagSource(sourceId) {
   if (!vectorStore) throw new Error('RAG service has not been initialized');
-  await vectorStore.delete({ filter: sourceFilter(sourceId) });
+  await withServiceContext('Qdrant', 'source deletion', () => (
+    vectorStore.delete({ filter: sourceFilter(sourceId) })
+  ));
+}
+
+async function removeRagSource(sourceId) {
+  if (!ragReady) return;
+  await deleteRagSource(sourceId);
 }
 
 async function syncSource({ sourceId, sourceType, title, sourceUrl, content, isPublic = true }) {
   if (!vectorStore || !textSplitter) throw new Error('RAG service has not been initialized');
   if (!isPublic || !content.trim()) {
-    await removeRagSource(sourceId);
+    await deleteRagSource(sourceId);
     return;
   }
 
   const contentHash = crypto.createHash('sha256').update(`${title}\n${content}`).digest('hex');
   if (await sourceHasVersion(sourceId, contentHash)) {
-    await vectorStore.delete({
-      filter: {
-        ...sourceFilter(sourceId),
-        must_not: [{ key: 'metadata.contentHash', match: { value: contentHash } }],
-      },
-    });
+    await withServiceContext('Qdrant', 'stale source cleanup', () => (
+      vectorStore.delete({
+        filter: {
+          ...sourceFilter(sourceId),
+          must_not: [{ key: 'metadata.contentHash', match: { value: contentHash } }],
+        },
+      })
+    ));
     return;
   }
 
@@ -138,16 +162,31 @@ async function syncSource({ sourceId, sourceType, title, sourceUrl, content, isP
     new Document({ pageContent: content, metadata }),
   ]);
 
-  await vectorStore.addDocuments(chunks);
-  await vectorStore.delete({
-    filter: {
-      ...sourceFilter(sourceId),
-      must_not: [{ key: 'metadata.contentHash', match: { value: contentHash } }],
-    },
+  const vectors = await withServiceContext('Google Gemini', 'document embedding', async () => {
+    const result = await embeddings.embedDocuments(chunks.map(({ pageContent }) => pageContent));
+    if (result.length !== chunks.length
+      || result.some((vector) => !Array.isArray(vector)
+        || vector.length !== embeddingDimensions
+        || vector.some((value) => !Number.isFinite(value)))) {
+      throw new Error(`Expected ${chunks.length} embeddings of ${embeddingDimensions} dimensions`);
+    }
+    return result;
   });
+  await withServiceContext('Qdrant', 'vector upsert', () => (
+    vectorStore.addVectors(vectors, chunks)
+  ));
+  await withServiceContext('Qdrant', 'stale source cleanup', () => (
+    vectorStore.delete({
+      filter: {
+        ...sourceFilter(sourceId),
+        must_not: [{ key: 'metadata.contentHash', match: { value: contentHash } }],
+      },
+    })
+  ));
 }
 
 async function syncProjectToRag(project) {
+  if (!ragReady) return;
   await syncSource({
     sourceId: `project:${project.id}`,
     sourceType: 'project',
@@ -163,6 +202,7 @@ function isBlogPublic(post, now = new Date()) {
 }
 
 async function syncBlogToRag(post) {
+  if (!ragReady) return;
   await syncSource({
     sourceId: `blog:${post.id}`,
     sourceType: 'blog',
@@ -183,11 +223,13 @@ async function listIndexedSourceIds() {
   const sourceIds = new Set();
   let offset;
   do {
-    const page = await vectorStore.client.scroll(env.rag.qdrantCollection, {
-      limit: 100,
-      offset,
-      with_payload: ['metadata'],
-    });
+    const page = await withServiceContext('Qdrant', 'indexed source listing', () => (
+      vectorStore.client.scroll(env.rag.qdrantCollection, {
+        limit: 100,
+        offset,
+        with_payload: ['metadata'],
+      })
+    ));
     for (const point of page.points) {
       const sourceId = point.payload?.metadata?.sourceId;
       if (typeof sourceId === 'string') sourceIds.add(sourceId);
@@ -211,12 +253,20 @@ async function ensurePayloadIndexes() {
 }
 
 async function syncPortfolioData() {
-  const [staticProfile, profile, projects, blogs] = await Promise.all([
-    loadStaticPortfolio(),
-    Profile.findOne().lean(),
-    Project.find({}).lean(),
-    BlogPost.find({}).lean(),
-  ]);
+  const staticProfile = await withServiceContext(
+    'Portfolio source',
+    'static profile loading',
+    loadStaticPortfolio,
+  );
+  const [profile, projects, blogs] = await withServiceContext(
+    'MongoDB',
+    'portfolio record loading',
+    () => Promise.all([
+      Profile.findOne().lean(),
+      Project.find({}).lean(),
+      BlogPost.find({}).lean(),
+    ]),
+  );
   const syncTimestamp = new Date();
   const activeSourceIds = new Set();
   const staticSourceId = 'static:profile';
@@ -283,22 +333,27 @@ async function syncPortfolioData() {
 
   const indexedSourceIds = await listIndexedSourceIds();
   for (const sourceId of indexedSourceIds) {
-    if (!activeSourceIds.has(sourceId)) await removeRagSource(sourceId);
+    if (!activeSourceIds.has(sourceId)) await deleteRagSource(sourceId);
   }
   return syncTimestamp;
 }
 
 async function syncScheduledBlogPosts() {
   const now = new Date();
-  const posts = await BlogPost.find({
-    isPublished: true,
-    publishedAt: { $gt: lastScheduledBlogSyncAt, $lte: now },
-  }).lean();
+  const posts = await withServiceContext(
+    'MongoDB',
+    'scheduled blog lookup',
+    () => BlogPost.find({
+      isPublished: true,
+      publishedAt: { $gt: lastScheduledBlogSyncAt, $lte: now },
+    }).lean(),
+  );
   for (const post of posts) await syncBlogToRag(post);
   lastScheduledBlogSyncAt = now;
 }
 
 async function initializeRag() {
+  ragReady = false;
   const missing = [
     ['GOOGLE_API_KEY', env.rag.googleApiKey],
     ['GROQ_API_KEY', env.rag.groqApiKey],
@@ -325,7 +380,7 @@ async function initializeRag() {
     throw new Error('RAG_CONVERSATION_TTL_DAYS must be a positive integer');
   }
 
-  const embeddings = new GoogleGenerativeAIEmbeddings({
+  embeddings = new GoogleGenerativeAIEmbeddings({
     apiKey: env.rag.googleApiKey,
     model: env.rag.embeddingModel,
     outputDimensionality: embeddingDimensions,
@@ -346,9 +401,12 @@ async function initializeRag() {
     chunkOverlap: env.rag.chunkOverlap,
   });
 
-  await vectorStore.ensureCollection();
-  await ensurePayloadIndexes();
+  await withServiceContext('Qdrant', 'collection check or creation', () => (
+    vectorStore.ensureCollection()
+  ));
+  await withServiceContext('Qdrant', 'payload index setup', ensurePayloadIndexes);
   lastScheduledBlogSyncAt = await syncPortfolioData();
+  ragReady = true;
   console.log(`RAG ready; indexed portfolio content in Qdrant collection "${env.rag.qdrantCollection}"`);
 }
 
@@ -546,6 +604,7 @@ async function summarizeConversation(summary, messages) {
 module.exports = {
   answerFromPortfolio,
   initializeRag,
+  isRagReady: () => ragReady,
   removeRagSource,
   summarizeConversation,
   syncBlogToRag,

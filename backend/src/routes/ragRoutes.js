@@ -1,6 +1,7 @@
 const express = require('express');
 const rateLimit = require('express-rate-limit');
 const { env } = require('../config/env');
+const { isRagReady } = require('../services/ragService');
 const {
   askQuestion,
   chat,
@@ -20,9 +21,19 @@ const askLimiter = rateLimit({
   message: { success: false, message: 'Too many questions. Please try again later.' },
 });
 
-router.post('/ask', askLimiter, asyncHandler(askQuestion));
-router.post('/chat', askLimiter, asyncHandler(chat));
-router.post('/chat/stream', askLimiter, asyncHandler(streamChat));
+function requireRagReady(req, res, next) {
+  if (!isRagReady()) {
+    return res.status(503).json({
+      success: false,
+      message: 'Portfolio assistant is temporarily unavailable',
+    });
+  }
+  next();
+}
+
+router.post('/ask', askLimiter, requireRagReady, asyncHandler(askQuestion));
+router.post('/chat', askLimiter, requireRagReady, asyncHandler(chat));
+router.post('/chat/stream', askLimiter, requireRagReady, asyncHandler(streamChat));
 router.get('/conversations/:conversationId', asyncHandler(getConversation));
 router.delete('/conversations/:conversationId', asyncHandler(deleteConversation));
 

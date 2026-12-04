@@ -131,13 +131,19 @@ At startup, the backend indexes the static content in
 `frontend/src/Profile.js` and current MongoDB profile, published projects, and
 published blog posts in the configured Qdrant collection. Project/blog create,
 update, publish, unpublish, and delete API operations sync that record before
-returning. Draft projects and unpublished or scheduled blog posts are not
-available to public answers. The collection is reconciled at startup, so
-content removed while the backend was offline is removed from the index.
+returning while RAG is available. Draft projects and unpublished or scheduled
+blog posts are not available to public answers. The collection is reconciled
+at startup, so content removed while the backend was offline is removed from
+the index.
 
 Configure `GOOGLE_API_KEY`, `GROQ_API_KEY`, `QDRANT_URL`, and
-`QDRANT_API_KEY` in `backend/.env`; the server will not start without these
-RAG credentials. `GEMINI_EMBEDDING_MODEL` defaults to `gemini-embedding-001`
+`QDRANT_API_KEY` in `backend/.env` to enable portfolio Q&A. MongoDB-backed API
+routes can start without these optional services; the Q&A and chat-generation
+endpoints return HTTP 503 until RAG initializes successfully. If Qdrant or a
+model provider is unavailable, check its URL, credentials, and network access,
+then restart the backend to retry initialization.
+For Qdrant Cloud, use the cluster REST endpoint with port `6333`.
+`GEMINI_EMBEDDING_MODEL` defaults to `gemini-embedding-001`
 with 768 dimensions, while `GROQ_CHAT_MODEL` defaults to
 `openai/gpt-oss-20b`. Use a dedicated Qdrant collection
 (`QDRANT_COLLECTION_NAME`) for this portfolio. Chunking, retrieval score,
