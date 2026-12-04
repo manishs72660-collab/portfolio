@@ -1,6 +1,6 @@
 import { store, cacheResponse, invalidateCache } from './store.js';
 
-const API_ORIGIN = import.meta.env.VITE_API_URL || 'https://portfolio-3wxj.onrender.com';
+const API_ORIGIN = import.meta.env.VITE_API_URL || 'https://portfolio-d1qz.onrender.com';
 const B = `${API_ORIGIN.replace(/\/$/, '')}/api/v1`;
 export const arr = d => (Array.isArray(d) ? d : d?.data || d?.projects || d?.blogs || []);
 const inFlightRequests = new Map();

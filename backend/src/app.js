@@ -17,6 +17,7 @@ app.set('trust proxy', 1);
 const frontendOrigins = [
   'http://localhost:5173',
   'http://127.0.0.1:5173',
+  'https://portfolio-indol-three-90.vercel.app',
   'https://portfolio-eta-drab-90.vercel.app',
   ...(process.env.FRONTEND_URL || '').split(','),
 ]

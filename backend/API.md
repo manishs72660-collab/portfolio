@@ -4,16 +4,16 @@ Base URL: `/api/v1`. JSON responses use `{ "success": true, "data": ... }`;
 list responses also include `pagination`. Errors use `{ "success": false,
 "message": "..." }`.
 
-The frontend uses `https://portfolio-3wxj.onrender.com` as its API origin in
+The frontend uses `https://portfolio-d1qz.onrender.com` as its API origin in
 development and production. Set `VITE_API_URL` at frontend build time to
 override it (for example, `http://localhost:5000` for a local backend).
-Configure `FRONTEND_URL` on the backend with the deployed frontend's exact
-origin (for example, `https://portfolio.example.com`); multiple
+The backend allows `https://portfolio-indol-three-90.vercel.app` and
+`https://portfolio-eta-drab-90.vercel.app` by default. Configure `FRONTEND_URL`
+on the backend with any additional deployed frontend origins; multiple
 comma-separated origins are supported. Local development origins
-`http://localhost:5173` and `http://127.0.0.1:5173`, and
-`https://portfolio-eta-drab-90.vercel.app` are always allowed. In production,
-the admin cookie uses `SameSite=None; Secure` so credentialed requests from an
-approved frontend origin can use it.
+`http://localhost:5173` and `http://127.0.0.1:5173` are also allowed. In
+production, the admin cookie uses `SameSite=None; Secure` so credentialed
+requests from an approved frontend origin can use it.
 
 `/blog` remains as a backward-compatible alias for `/blogs`.
 
